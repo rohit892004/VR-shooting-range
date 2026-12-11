@@ -1,0 +1,33 @@
+{
+  "name": "Project.Tests.EditMode",
+  "rootNamespace": "",
+  "references": [
+    "Project.Core",
+    "Project.Interaction",
+    "Project.Targets",
+    "Project.Weapons",
+    "Project.Multiplayer",
+    "Project.Replay",
+    "Unity.Collections",
+    "Unity.Netcode.Runtime",
+    "Unity.Mathematics",
+    "UnityEngine.UI",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

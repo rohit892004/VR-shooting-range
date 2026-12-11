@@ -1,0 +1,33 @@
+{
+  "name": "Project.Tests.PlayMode",
+  "rootNamespace": "",
+  "references": [
+    "Project.Core",
+    "Project.Interaction",
+    "Project.Targets",
+    "Project.Weapons",
+    "Project.Multiplayer",
+    "Project.Replay",
+    "Unity.Netcode.Runtime",
+    "Unity.Networking.Transport",
+    "Unity.InputSystem",
+    "Unity.XR.CoreUtils",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

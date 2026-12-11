@@ -1,0 +1,24 @@
+{
+  "name": "Project.Replay",
+  "rootNamespace": "Project.Replay",
+  "references": [
+    "Project.Core",
+    "Project.Interaction",
+    "Project.Targets",
+    "Project.Weapons",
+    "Project.Multiplayer",
+    "Unity.Collections",
+    "Unity.Mathematics",
+    "Unity.Netcode.Runtime",
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

@@ -1,0 +1,27 @@
+{
+  "name": "Project.Multiplayer",
+  "rootNamespace": "Project.Multiplayer",
+  "references": [
+    "Project.Core",
+    "Project.Interaction",
+    "Project.Targets",
+    "Project.Weapons",
+    "Unity.Netcode.Runtime",
+    "Unity.Netcode.Components",
+    "Unity.Networking.Transport",
+    "Unity.InputSystem",
+    "Unity.Mathematics",
+    "Unity.XR.CoreUtils",
+    "Unity.TextMeshPro",
+    "UnityEngine.UI"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

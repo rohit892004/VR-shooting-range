@@ -1,0 +1,28 @@
+{
+  "name": "Project.Editor",
+  "rootNamespace": "",
+  "references": [
+    "Project.Core",
+    "Project.Interaction",
+    "Project.Targets",
+    "Project.Weapons",
+    "Project.Multiplayer",
+    "Project.Replay",
+    "Unity.Netcode.Runtime",
+    "Unity.Networking.Transport",
+    "Unity.XR.CoreUtils",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

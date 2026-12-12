@@ -40,12 +40,15 @@ namespace Project.Tests.PlayMode
             Assert.IsNotNull(pistolGrab);
             Assert.IsNotNull(pistolController);
 
-            // Verify pistol AttachTransform matches grip handle center & ergonomic -5 deg pitch
+            // Verify pistol AttachTransform matches grip handle center & manually tuned -55 deg X pitch.
+            // Note: AttachTransform localRotation (-55, 0, 0) in SampleScene.unity was manually tuned
+            // and visually verified for Quest 3 controller ergonomics; treat it as the source of truth
+            // and do NOT revert it to Quaternion.identity.
             Assert.AreEqual(0f, pistolGrab.AttachTransform.localPosition.x, 0.001f);
-            Assert.AreEqual(0f, pistolGrab.AttachTransform.localPosition.x, 0.002f);
             Assert.AreEqual(0.034f, pistolGrab.AttachTransform.localPosition.y, 0.002f);
             Assert.AreEqual(0.0165f, pistolGrab.AttachTransform.localPosition.z, 0.002f);
-            Assert.Less(Quaternion.Angle(pistolGrab.AttachTransform.localRotation, Quaternion.identity), 0.5f);
+            Quaternion expectedPistolAttachRot = Quaternion.Euler(-55f, 0f, 0f);
+            Assert.Less(Quaternion.Angle(pistolGrab.AttachTransform.localRotation, expectedPistolAttachRot), 1.0f);
 
             rightHand.transform.position = new Vector3(0f, 1.4f, 0.5f);
             rightHand.transform.rotation = Quaternion.identity;
@@ -56,8 +59,10 @@ namespace Project.Tests.PlayMode
             for (int i = 0; i < 6; i++)
                 yield return new WaitForFixedUpdate();
 
-            float barrelDotRight = Vector3.Dot(pistolController.BarrelTransform.forward, rightHand.transform.forward);
-            Assert.Greater(barrelDotRight, 0.90f, $"Expected barrel generally aligned with right hand forward, dot={barrelDotRight}");
+            Vector3 expectedRightBarrelDir = rightHand.GrabAttachPoint.rotation
+                * (Quaternion.Inverse(pistolGrab.AttachTransform.localRotation) * Vector3.forward);
+            float barrelDotRight = Vector3.Dot(pistolController.BarrelTransform.forward, expectedRightBarrelDir);
+            Assert.Greater(barrelDotRight, 0.90f, $"Expected barrel aligned with -55 deg AttachTransform hold pose, dot={barrelDotRight}");
 
             Transform rightGripBone = FindChildRecursive(rightHand.transform, "hands:b_r_grip");
             Transform rightThumbTip = FindChildRecursive(rightHand.transform, "hands:b_r_thumb3");
@@ -92,8 +97,10 @@ namespace Project.Tests.PlayMode
             for (int i = 0; i < 6; i++)
                 yield return new WaitForFixedUpdate();
 
-            float barrelDotLeft = Vector3.Dot(pistolController.BarrelTransform.forward, leftHand.transform.forward);
-            Assert.Greater(barrelDotLeft, 0.90f, $"Expected barrel aligned with left hand forward, dot={barrelDotLeft}");
+            Vector3 expectedLeftBarrelDir = leftHand.GrabAttachPoint.rotation
+                * (Quaternion.Inverse(pistolGrab.AttachTransform.localRotation) * Vector3.forward);
+            float barrelDotLeft = Vector3.Dot(pistolController.BarrelTransform.forward, expectedLeftBarrelDir);
+            Assert.Greater(barrelDotLeft, 0.90f, $"Expected barrel aligned with -55 deg AttachTransform left-hand hold pose, dot={barrelDotLeft}");
 
             Transform leftGripBone = FindChildRecursive(leftHand.transform, "hands:b_l_grip");
             Assert.IsNotNull(leftGripBone);

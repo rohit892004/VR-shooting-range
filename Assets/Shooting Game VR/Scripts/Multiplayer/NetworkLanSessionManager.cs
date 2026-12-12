@@ -114,10 +114,57 @@ namespace Project.Multiplayer
             UnregisterCallbacks();
         }
 
+        private void Update()
+        {
+            if (Status != SessionStatus.Connecting || !isConnectingAttempt)
+                return;
+
+            float elapsed = Time.unscaledTime - connectStartedUnscaledTime;
+            int wholeSec = Mathf.FloorToInt(elapsed);
+            if (wholeSec != lastReportedConnectSecond)
+            {
+                lastReportedConnectSecond = wholeSec;
+                statusMessage = $"CONNECTING -> {targetIpAddress}:{lanPort} ({wholeSec}s)...";
+                SessionStateChanged?.Invoke();
+            }
+
+            if (elapsed >= connectAttemptTimeoutSeconds)
+                HandleConnectAttemptFailed(timedOut: true, reasonOverride: null);
+        }
+
+        public static bool TryNormalizeIPv4(string raw, out string normalizedIp)
+        {
+            normalizedIp = string.Empty;
+            if (string.IsNullOrWhiteSpace(raw))
+                return false;
+
+            string cleaned = raw
+                .Replace("\u200B", string.Empty)
+                .Replace("\uFEFF", string.Empty)
+                .Trim();
+
+            string[] parts = cleaned.Split('.');
+            if (parts.Length != 4)
+                return false;
+
+            byte[] octets = new byte[4];
+            for (int i = 0; i < 4; i++)
+            {
+                if (!byte.TryParse(parts[i].Trim(), out octets[i]))
+                    return false;
+            }
+
+            normalizedIp = $"{octets[0]}.{octets[1]}.{octets[2]}.{octets[3]}";
+            return true;
+        }
+
         public void SetTargetIpAddress(string ip)
         {
-            if (!string.IsNullOrWhiteSpace(ip))
-                targetIpAddress = ip.Trim();
+            if (TryNormalizeIPv4(ip, out string normalized))
+                targetIpAddress = normalized;
+            else if (!string.IsNullOrWhiteSpace(ip))
+                targetIpAddress = ip.Replace("\u200B", string.Empty).Trim();
+
             SessionStateChanged?.Invoke();
         }
 
@@ -126,7 +173,8 @@ namespace Project.Multiplayer
             ResolveNetworkReferences();
             if (networkManager == null || unityTransport == null)
             {
-                statusMessage = "Missing NetworkManager or UnityTransport.";
+                LastConnectionError = "Missing NetworkManager or UnityTransport.";
+                statusMessage = LastConnectionError;
                 SessionStateChanged?.Invoke();
                 return false;
             }
@@ -134,20 +182,40 @@ namespace Project.Multiplayer
             if (networkManager.IsListening)
                 networkManager.Shutdown();
 
+            isConnectingAttempt = false;
+            LastConnectionError = string.Empty;
             LocalLanIp = DetectLocalIPv4();
+
+            // Bind explicitly on 0.0.0.0 (all interfaces) so remote Wi-Fi/LAN machines can reach port lanPort.
             unityTransport.SetConnectionData("127.0.0.1", lanPort, "0.0.0.0");
             RegisterCallbacks();
 
+            bool approvalEnabled = networkManager.NetworkConfig != null && networkManager.NetworkConfig.ConnectionApproval;
+            bool hasApprovalCallback = networkManager.ConnectionApprovalCallback != null;
+            uint protocolVer = networkManager.NetworkConfig != null ? networkManager.NetworkConfig.ProtocolVersion : 0u;
+
+            Debug.Log(
+                $"[NetworkLanSessionManager] Starting LAN Host: ListenEndPoint={unityTransport.ConnectionData.ListenEndPoint}, " +
+                $"ServerEndPoint={unityTransport.ConnectionData.ServerEndPoint}, LocalLanIp={LocalLanIp}:{lanPort}, " +
+                $"ConnectionApproval={approvalEnabled} (Callback={hasApprovalCallback}), ProtocolVersion={protocolVer}, " +
+                $"AllCandidateIPs=[{GetCandidateIPv4Summary()}]");
+
+            if (approvalEnabled || hasApprovalCallback)
+                Debug.LogWarning("[NetworkLanSessionManager] ConnectionApproval is enabled; unmatched payloads will reject cross-PC clients.");
+
             bool started = networkManager.StartHost();
-            if (started)
+            if (started && networkManager.IsListening)
             {
                 Status = SessionStatus.Hosting;
                 statusMessage = $"HOSTING {LocalLanIp}:{lanPort} (1/2)";
             }
             else
             {
-                Status = SessionStatus.Offline;
-                statusMessage = "Host start failed.";
+                Status = SessionStatus.Disconnected;
+                LastConnectionError = $"Host bind failed on 0.0.0.0:{lanPort} (port in use or blocked)";
+                statusMessage = LastConnectionError;
+                Debug.LogError($"[NetworkLanSessionManager] {LastConnectionError}");
+                started = false;
             }
 
             SessionStateChanged?.Invoke();
@@ -159,30 +227,61 @@ namespace Project.Multiplayer
             ResolveNetworkReferences();
             if (networkManager == null || unityTransport == null)
             {
-                statusMessage = "Missing NetworkManager or UnityTransport.";
+                LastConnectionError = "Missing NetworkManager or UnityTransport.";
+                statusMessage = LastConnectionError;
                 SessionStateChanged?.Invoke();
                 return false;
             }
 
-            if (!string.IsNullOrWhiteSpace(ipOverride))
-                targetIpAddress = ipOverride.Trim();
+            string rawIp = !string.IsNullOrWhiteSpace(ipOverride) ? ipOverride : targetIpAddress;
+            if (!TryNormalizeIPv4(rawIp, out string normalizedIp))
+            {
+                LastConnectionError = $"Invalid IPv4 address '{rawIp}'";
+                Status = SessionStatus.Disconnected;
+                statusMessage = $"Join Failed: {LastConnectionError}";
+                Debug.LogError($"[NetworkLanSessionManager] {statusMessage}");
+                SessionStateChanged?.Invoke();
+                return false;
+            }
+
+            targetIpAddress = normalizedIp;
+            LocalLanIp = DetectLocalIPv4();
 
             if (networkManager.IsListening)
                 networkManager.Shutdown();
 
+            unityTransport.ConnectTimeoutMS = 1000;
+            unityTransport.MaxConnectAttempts = Mathf.Max(2, maxLanConnectAttempts);
             unityTransport.SetConnectionData(targetIpAddress, lanPort);
             RegisterCallbacks();
+
+            isConnectingAttempt = true;
+            connectStartedUnscaledTime = Time.unscaledTime;
+            lastReportedConnectSecond = 0;
+            transportFailureTriggered = false;
+            transportDisconnectDuringConnect = false;
+            LastConnectionError = string.Empty;
+
+            uint protocolVer = networkManager.NetworkConfig != null ? networkManager.NetworkConfig.ProtocolVersion : 0u;
+            bool approvalEnabled = networkManager.NetworkConfig != null && networkManager.NetworkConfig.ConnectionApproval;
+            Debug.Log(
+                $"[NetworkLanSessionManager] Joining LAN Host: Target={unityTransport.ConnectionData.ServerEndPoint}, " +
+                $"LocalLanIp={LocalLanIp}, ConnectTimeoutMS={unityTransport.ConnectTimeoutMS}, " +
+                $"MaxAttempts={unityTransport.MaxConnectAttempts}, ProtocolVersion={protocolVer}, ConnectionApproval={approvalEnabled}");
 
             bool started = networkManager.StartClient();
             if (started)
             {
                 Status = SessionStatus.Connecting;
-                statusMessage = $"CONNECTING -> {targetIpAddress}:{lanPort}...";
+                statusMessage = $"CONNECTING -> {targetIpAddress}:{lanPort} (0s)...";
             }
             else
             {
-                Status = SessionStatus.Offline;
-                statusMessage = $"Failed to start client for {targetIpAddress}:{lanPort}.";
+                isConnectingAttempt = false;
+                LastConnectionError = $"Client socket start failed for {targetIpAddress}:{lanPort}";
+                Status = SessionStatus.Disconnected;
+                statusMessage = $"Join Failed: {LastConnectionError}";
+                Debug.LogError($"[NetworkLanSessionManager] {statusMessage}");
             }
 
             SessionStateChanged?.Invoke();
@@ -192,6 +291,7 @@ namespace Project.Multiplayer
         public void DisconnectSession()
         {
             ResolveNetworkReferences();
+            isConnectingAttempt = false;
 
             if (networkManager != null && networkManager.IsListening)
                 networkManager.Shutdown();
@@ -221,30 +321,59 @@ namespace Project.Multiplayer
         private void RegisterCallbacks()
         {
             ResolveNetworkReferences();
-            if (callbacksRegistered || networkManager == null)
-                return;
+            if (!callbacksRegistered && networkManager != null)
+            {
+                callbacksRegistered = true;
+                networkManager.OnServerStarted += HandleServerStarted;
+                networkManager.OnClientConnectedCallback += HandleClientConnected;
+                networkManager.OnClientDisconnectCallback += HandleClientDisconnected;
+                networkManager.OnClientStopped += HandleClientStopped;
+                networkManager.OnTransportFailure += HandleTransportFailure;
+            }
 
-            callbacksRegistered = true;
-            networkManager.OnServerStarted += HandleServerStarted;
-            networkManager.OnClientConnectedCallback += HandleClientConnected;
-            networkManager.OnClientDisconnectCallback += HandleClientDisconnected;
-            networkManager.OnTransportFailure += HandleTransportFailure;
+            if (!transportEventsRegistered && unityTransport != null)
+            {
+                transportEventsRegistered = true;
+                unityTransport.OnTransportEvent += HandleTransportEvent;
+            }
         }
 
         private void UnregisterCallbacks()
         {
-            if (!callbacksRegistered || networkManager == null)
-                return;
+            if (callbacksRegistered && networkManager != null)
+            {
+                callbacksRegistered = false;
+                networkManager.OnServerStarted -= HandleServerStarted;
+                networkManager.OnClientConnectedCallback -= HandleClientConnected;
+                networkManager.OnClientDisconnectCallback -= HandleClientDisconnected;
+                networkManager.OnClientStopped -= HandleClientStopped;
+                networkManager.OnTransportFailure -= HandleTransportFailure;
+            }
 
-            callbacksRegistered = false;
-            networkManager.OnServerStarted -= HandleServerStarted;
-            networkManager.OnClientConnectedCallback -= HandleClientConnected;
-            networkManager.OnClientDisconnectCallback -= HandleClientDisconnected;
-            networkManager.OnTransportFailure -= HandleTransportFailure;
+            if (transportEventsRegistered && unityTransport != null)
+            {
+                transportEventsRegistered = false;
+                unityTransport.OnTransportEvent -= HandleTransportEvent;
+            }
+        }
+
+        private void HandleTransportEvent(NetworkEvent eventType, ulong clientId, ArraySegment<byte> payload, float receiveTime)
+        {
+            if (eventType == NetworkEvent.TransportFailure)
+            {
+                transportFailureTriggered = true;
+                Debug.LogError($"[NetworkLanSessionManager] UnityTransport reported TransportFailure (clientId={clientId}, target={targetIpAddress}:{lanPort}).");
+            }
+            else if (eventType == NetworkEvent.Disconnect && Status == SessionStatus.Connecting && isConnectingAttempt)
+            {
+                transportDisconnectDuringConnect = true;
+                Debug.LogWarning($"[NetworkLanSessionManager] UnityTransport Disconnect while connecting to {targetIpAddress}:{lanPort} (clientId={clientId}).");
+            }
         }
 
         private void HandleServerStarted()
         {
+            isConnectingAttempt = false;
             Status = SessionStatus.Hosting;
             statusMessage = $"HOSTING {LocalLanIp}:{lanPort} ({ConnectedClientCount}/2)";
             SessionStateChanged?.Invoke();
@@ -264,8 +393,11 @@ namespace Project.Multiplayer
 
             if (clientId == networkManager.LocalClientId)
             {
+                isConnectingAttempt = false;
+                LastConnectionError = string.Empty;
                 Status = SessionStatus.ConnectedClient;
                 statusMessage = $"CONNECTED to {targetIpAddress}:{lanPort}";
+                Debug.Log($"[NetworkLanSessionManager] Client connected cleanly: localClientId={clientId}, endpoint={targetIpAddress}:{lanPort}");
                 if (offsetClientRigSideBySide)
                     ApplyClientLaneOffset(true);
                 SessionStateChanged?.Invoke();
@@ -291,17 +423,84 @@ namespace Project.Multiplayer
 
             if (clientId == networkManager.LocalClientId || !networkManager.IsConnectedClient)
             {
-                CleanupAfterDisconnect("Disconnected from Host (Ready to Rejoin)");
+                if (isConnectingAttempt)
+                {
+                    HandleConnectAttemptFailed(timedOut: false, reasonOverride: networkManager.DisconnectReason);
+                }
+                else
+                {
+                    string reason = !string.IsNullOrEmpty(networkManager.DisconnectReason)
+                        ? $"Disconnected: {networkManager.DisconnectReason}"
+                        : "Disconnected from Host (Ready to Rejoin)";
+                    CleanupAfterDisconnect(reason);
+                }
             }
+        }
+
+        private void HandleClientStopped(bool isHostMode)
+        {
+            if (isHostMode || Status != SessionStatus.Connecting || !isConnectingAttempt)
+                return;
+
+            HandleConnectAttemptFailed(timedOut: false, reasonOverride: networkManager != null ? networkManager.DisconnectReason : null);
         }
 
         private void HandleTransportFailure()
         {
-            CleanupAfterDisconnect("Transport Failure (Disconnected)");
+            transportFailureTriggered = true;
+            if (isConnectingAttempt)
+                HandleConnectAttemptFailed(timedOut: false, reasonOverride: null);
+            else
+                CleanupAfterDisconnect($"Transport Failure on {targetIpAddress}:{lanPort} (Socket Error / Port Blocked)");
+        }
+
+        private void HandleConnectAttemptFailed(bool timedOut, string reasonOverride)
+        {
+            if (!isConnectingAttempt)
+                return;
+
+            isConnectingAttempt = false;
+            float elapsed = Time.unscaledTime - connectStartedUnscaledTime;
+            string ngoReason = !string.IsNullOrEmpty(reasonOverride)
+                ? reasonOverride
+                : (networkManager != null ? networkManager.DisconnectReason : string.Empty);
+
+            string diagnosis;
+            if (!string.IsNullOrEmpty(ngoReason))
+            {
+                diagnosis = $"Approval/Server Rejected: {ngoReason}";
+            }
+            else if (transportFailureTriggered)
+            {
+                diagnosis = $"Transport/Socket Error -> {targetIpAddress}:{lanPort} (Check Wi-Fi/Firewall)";
+            }
+            else if (timedOut || elapsed >= Mathf.Min(connectAttemptTimeoutSeconds - 0.5f, 4.0f))
+            {
+                diagnosis = $"Connection Timed Out -> {targetIpAddress}:{lanPort} (Check Host running, same Wi-Fi, & UDP {lanPort} firewall)";
+            }
+            else if (transportDisconnectDuringConnect)
+            {
+                diagnosis = $"Connection Refused / Unreachable -> {targetIpAddress}:{lanPort} (Host not listening or UDP {lanPort} blocked)";
+            }
+            else
+            {
+                diagnosis = $"Connection Failed -> {targetIpAddress}:{lanPort}";
+            }
+
+            LastConnectionError = diagnosis;
+            Debug.LogError(
+                $"[NetworkLanSessionManager] {diagnosis} | elapsed={elapsed:F2}s, disconnectDuringConnect={transportDisconnectDuringConnect}, " +
+                $"transportFail={transportFailureTriggered}, ngoReason='{ngoReason}'");
+
+            if (networkManager != null && networkManager.IsListening)
+                networkManager.Shutdown();
+
+            CleanupAfterDisconnect(diagnosis);
         }
 
         private void CleanupAfterDisconnect(string reason)
         {
+            isConnectingAttempt = false;
             ApplyClientLaneOffset(false);
 
             foreach (GunController gun in FindObjectsOfType<GunController>(true))
@@ -352,28 +551,67 @@ namespace Project.Multiplayer
         {
             try
             {
+                // First ask OS routing table which outbound LAN interface handles traffic (avoids Hyper-V/VMware/APIPA).
+                string routedIp = DetectOutboundRoutedIPv4();
+                if (!string.IsNullOrEmpty(routedIp))
+                    return routedIp;
+
+                string bestFallback = null;
+                int bestScore = int.MinValue;
+
                 foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
                 {
                     if (ni.OperationalStatus != OperationalStatus.Up ||
-                        ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
+                        continue;
+
+                    if (IsVirtualOrNonLanAdapter(ni.Name, ni.Description))
                         continue;
 
                     IPInterfaceProperties props = ni.GetIPProperties();
+                    bool hasGateway = false;
+                    foreach (GatewayIPAddressInformation gw in props.GatewayAddresses)
+                    {
+                        if (gw != null && gw.Address != null &&
+                            gw.Address.AddressFamily == AddressFamily.InterNetwork &&
+                            !IPAddress.IsLoopback(gw.Address) &&
+                            !gw.Address.Equals(IPAddress.Any))
+                        {
+                            hasGateway = true;
+                            break;
+                        }
+                    }
+
                     foreach (UnicastIPAddressInformation addr in props.UnicastAddresses)
                     {
-                        if (addr.Address.AddressFamily == AddressFamily.InterNetwork &&
-                            !IPAddress.IsLoopback(addr.Address))
+                        if (addr.Address.AddressFamily != AddressFamily.InterNetwork ||
+                            IPAddress.IsLoopback(addr.Address) ||
+                            IsLinkLocalApipa(addr.Address))
+                            continue;
+
+                        int score = 0;
+                        if (hasGateway) score += 100;
+                        if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) score += 20;
+                        else if (ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet) score += 15;
+
+                        if (score > bestScore)
                         {
-                            return addr.Address.ToString();
+                            bestScore = score;
+                            bestFallback = addr.Address.ToString();
                         }
                     }
                 }
+
+                if (!string.IsNullOrEmpty(bestFallback))
+                    return bestFallback;
 
                 IPAddress[] hostAddrs = Dns.GetHostAddresses(Dns.GetHostName());
                 for (int i = 0; i < hostAddrs.Length; i++)
                 {
                     if (hostAddrs[i].AddressFamily == AddressFamily.InterNetwork &&
-                        !IPAddress.IsLoopback(hostAddrs[i]))
+                        !IPAddress.IsLoopback(hostAddrs[i]) &&
+                        !IsLinkLocalApipa(hostAddrs[i]))
                     {
                         return hostAddrs[i].ToString();
                     }
@@ -385,6 +623,79 @@ namespace Project.Multiplayer
             }
 
             return "127.0.0.1";
+        }
+
+        private static string DetectOutboundRoutedIPv4()
+        {
+            try
+            {
+                using Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                socket.Connect("8.8.8.8", 65530);
+                if (socket.LocalEndPoint is IPEndPoint endPoint &&
+                    endPoint.Address != null &&
+                    endPoint.Address.AddressFamily == AddressFamily.InterNetwork &&
+                    !IPAddress.IsLoopback(endPoint.Address) &&
+                    !IPAddress.Any.Equals(endPoint.Address) &&
+                    !IsLinkLocalApipa(endPoint.Address))
+                {
+                    return endPoint.Address.ToString();
+                }
+            }
+            catch
+            {
+                // Ignore if offline / no default route
+            }
+
+            return null;
+        }
+
+        private static bool IsLinkLocalApipa(IPAddress address)
+        {
+            byte[] bytes = address.GetAddressBytes();
+            return bytes.Length == 4 && bytes[0] == 169 && bytes[1] == 254;
+        }
+
+        private static bool IsVirtualOrNonLanAdapter(string name, string description)
+        {
+            string combined = $"{name} {description}".ToLowerInvariant();
+            return combined.Contains("vethernet") ||
+                   combined.Contains("vmware") ||
+                   combined.Contains("virtualbox") ||
+                   combined.Contains("hyper-v") ||
+                   combined.Contains("wsl") ||
+                   combined.Contains("zerotier") ||
+                   combined.Contains("tailscale") ||
+                   combined.Contains("bluetooth") ||
+                   combined.Contains("npcap") ||
+                   combined.Contains("loopback") ||
+                   combined.Contains("vpn");
+        }
+
+        private static string GetCandidateIPv4Summary()
+        {
+            try
+            {
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                        continue;
+
+                    foreach (UnicastIPAddressInformation addr in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (addr.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(addr.Address))
+                        {
+                            if (sb.Length > 0) sb.Append(", ");
+                            sb.Append(ni.Name).Append('=').Append(addr.Address);
+                        }
+                    }
+                }
+                return sb.ToString();
+            }
+            catch
+            {
+                return string.Empty;
+            }
         }
     }
 }

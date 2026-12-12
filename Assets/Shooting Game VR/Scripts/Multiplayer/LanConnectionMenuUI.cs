@@ -121,8 +121,14 @@ namespace Project.Multiplayer
             if (targetIpDisplayLabel != null)
                 targetIpDisplayLabel.text = $"Join IP: {targetIp}:{sessionManager.LanPort}";
 
-            if (targetIpInput != null && !targetIpInput.isFocused && targetIpInput.text != targetIp)
-                targetIpInput.SetTextWithoutNotify(targetIp);
+            if (targetIpInput != null && !targetIpInput.isFocused)
+            {
+                string sanitized = NetworkLanSessionManager.TryNormalizeIPv4(targetIpInput.text, out string normalized)
+                    ? normalized
+                    : targetIpInput.text;
+                if (sanitized != targetIp)
+                    targetIpInput.SetTextWithoutNotify(targetIp);
+            }
 
             bool active = sessionManager.Status == NetworkLanSessionManager.SessionStatus.Hosting ||
                           sessionManager.Status == NetworkLanSessionManager.SessionStatus.Connecting ||
@@ -180,9 +186,21 @@ namespace Project.Multiplayer
         {
             if (EnsureSessionManager() != null)
             {
-                string ip = targetIpInput != null && !string.IsNullOrWhiteSpace(targetIpInput.text)
-                    ? targetIpInput.text.Trim()
-                    : FormatOctets();
+                string rawInput = targetIpInput != null ? targetIpInput.text : string.Empty;
+                string ip;
+                if (!string.IsNullOrWhiteSpace(rawInput) && !string.IsNullOrWhiteSpace(rawInput.Replace("\u200B", string.Empty)))
+                {
+                    ip = NetworkLanSessionManager.TryNormalizeIPv4(rawInput, out string normalized)
+                        ? normalized
+                        : rawInput;
+                    if (NetworkLanSessionManager.TryNormalizeIPv4(ip, out string valid))
+                        ParseIpIntoOctets(valid);
+                }
+                else
+                {
+                    ip = FormatOctets();
+                }
+
                 sessionManager.JoinLanClient(ip);
             }
             RefreshUI();
@@ -197,12 +215,21 @@ namespace Project.Multiplayer
 
         private void OnLocalhostPresetClicked()
         {
-            // Toggle between 127.0.0.1 and 192.168.1.2 for quick Quest/Desktop switching
+            // Cycle: 127.0.0.1 -> 192.168.1.2 -> detected LAN subnet (e.g. 10.9.2.2) -> 127.0.0.1
             if (ipOctets[0] == 127)
             {
                 ipOctets[0] = 192;
                 ipOctets[1] = 168;
                 ipOctets[2] = 1;
+                ipOctets[3] = 2;
+            }
+            else if (ipOctets[0] == 192 && ipOctets[1] == 168 &&
+                     TryGetDetectedLanOctets(out byte d0, out byte d1, out byte d2) &&
+                     (d0 != 192 || d1 != 168))
+            {
+                ipOctets[0] = d0;
+                ipOctets[1] = d1;
+                ipOctets[2] = d2;
                 ipOctets[3] = 2;
             }
             else
@@ -252,9 +279,16 @@ namespace Project.Multiplayer
 
         private void OnIpInputEndEdit(string text)
         {
-            ParseIpIntoOctets(text);
-            if (sessionManager != null && !string.IsNullOrWhiteSpace(text))
-                sessionManager.SetTargetIpAddress(text.Trim());
+            if (NetworkLanSessionManager.TryNormalizeIPv4(text, out string normalized))
+            {
+                ParseIpIntoOctets(normalized);
+                if (EnsureSessionManager() != null)
+                    sessionManager.SetTargetIpAddress(normalized);
+            }
+            else if (EnsureSessionManager() != null && !string.IsNullOrWhiteSpace(text))
+            {
+                sessionManager.SetTargetIpAddress(text);
+            }
             RefreshUI();
         }
 
@@ -262,16 +296,47 @@ namespace Project.Multiplayer
         {
             if (ipOctets[0] == 127)
             {
-                ipOctets[0] = 192;
-                ipOctets[1] = 168;
-                ipOctets[2] = 1;
-                ipOctets[3] = 2;
+                if (TryGetDetectedLanOctets(out byte d0, out byte d1, out byte d2))
+                {
+                    ipOctets[0] = d0;
+                    ipOctets[1] = d1;
+                    ipOctets[2] = d2;
+                    ipOctets[3] = 2;
+                }
+                else
+                {
+                    ipOctets[0] = 192;
+                    ipOctets[1] = 168;
+                    ipOctets[2] = 1;
+                    ipOctets[3] = 2;
+                }
             }
+        }
+
+        private bool TryGetDetectedLanOctets(out byte o0, out byte o1, out byte o2)
+        {
+            o0 = 0;
+            o1 = 0;
+            o2 = 0;
+            string localIp = EnsureSessionManager() != null ? sessionManager.LocalLanIp : NetworkLanSessionManager.DetectLocalIPv4();
+            if (!NetworkLanSessionManager.TryNormalizeIPv4(localIp, out string normalized))
+                return false;
+
+            string[] parts = normalized.Split('.');
+            if (parts.Length != 4)
+                return false;
+
+            if (!byte.TryParse(parts[0], out o0) || o0 == 127)
+                return false;
+
+            return byte.TryParse(parts[1], out o1) && byte.TryParse(parts[2], out o2);
         }
 
         private void ApplyOctetsToSession()
         {
             string formatted = FormatOctets();
+            if (targetIpInput != null)
+                targetIpInput.SetTextWithoutNotify(formatted);
             if (EnsureSessionManager() != null)
                 sessionManager.SetTargetIpAddress(formatted);
             RefreshUI();

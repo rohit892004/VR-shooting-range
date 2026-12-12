@@ -25,7 +25,9 @@ namespace Project.Editor
         private static readonly Vector3 LeftRayOriginLocalPos = new Vector3(-0.030f, -0.010f, 0.046f);
 
         private static readonly Vector3 PistolAttachLocalPos = new Vector3(0f, 0.034f, 0.0165f);
-        private static readonly Vector3 PistolAttachLocalEuler = Vector3.zero;
+        // Manually tuned and visually verified (-55 deg X pitch in SampleScene.unity for Quest 3 controller ergonomics);
+        // preserve this value so running this tool does not revert the verified grip pose.
+        private static readonly Vector3 PistolAttachLocalEuler = new Vector3(-55f, 0f, 0f);
         private static readonly Vector3 RifleMainGripLocalPos = new Vector3(0f, -0.022f, -0.046f);
         private static readonly Vector3 RifleMainGripLocalEuler = new Vector3(-15f, 0f, 0f);
         private static readonly Vector3 RifleForegripLocalPos = new Vector3(0f, -0.020f, 0.280f);

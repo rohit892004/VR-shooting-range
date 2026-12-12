@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using Project.Multiplayer;
 using Unity.Netcode;
+using Unity.Netcode.Transports.UTP;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
@@ -376,6 +377,78 @@ namespace Project.Tests.PlayMode
                 yield return null;
                 Assert.AreEqual(NetworkLanSessionManager.SessionStatus.Disconnected, lanMgr.Status);
                 rayPointer.ClearSimulatedTrigger();
+            }
+            finally
+            {
+                if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening)
+                    NetworkManager.Singleton.Shutdown();
+            }
+
+            yield return ShutdownAnyActiveNetwork();
+        }
+
+        [UnityTest]
+        public IEnumerator LanSession_BindsAllInterfaces_SanitizesIp_AndReportsConnectionFailure()
+        {
+            AsyncOperation load = SceneManager.LoadSceneAsync(0, LoadSceneMode.Single);
+            while (!load.isDone) yield return null;
+            yield return null;
+
+            NetworkLanSessionManager lanMgr = Object.FindObjectOfType<NetworkLanSessionManager>();
+            NetworkManager nm = NetworkManager.Singleton;
+            UnityTransport utp = nm != null ? nm.GetComponent<UnityTransport>() : null;
+            LanConnectionMenuUI menu = Object.FindObjectOfType<LanConnectionMenuUI>();
+            Assert.IsNotNull(lanMgr);
+            Assert.IsNotNull(nm);
+            Assert.IsNotNull(utp);
+            Assert.IsNotNull(menu);
+
+            try
+            {
+                // 1. Validate IP sanitization (strips whitespace & TMP zero-width space \u200B)
+                Assert.IsTrue(NetworkLanSessionManager.TryNormalizeIPv4(" 10.9.2.120\u200B ", out string cleanIp));
+                Assert.AreEqual("10.9.2.120", cleanIp);
+                Assert.IsFalse(NetworkLanSessionManager.TryNormalizeIPv4("999.1.2.3", out _));
+
+                // 2. Verify DetectLocalIPv4 skips virtual Hyper-V/VMware/APIPA interfaces when physical LAN is up
+                string detected = NetworkLanSessionManager.DetectLocalIPv4();
+                Assert.IsFalse(detected.StartsWith("169.254."), $"Must not pick APIPA link-local IP: {detected}");
+                Assert.AreNotEqual("172.28.128.1", detected, "Must not pick Hyper-V vEthernet virtual adapter.");
+                Assert.AreNotEqual("192.168.48.1", detected, "Must not pick VMware VMnet8 virtual adapter.");
+                Assert.AreNotEqual("192.168.228.1", detected, "Must not pick VMware VMnet1 virtual adapter.");
+
+                // 3. Verify Host binds 0.0.0.0:7777 and ConnectionApproval is disabled
+                Assert.IsTrue(lanMgr.StartLanHost());
+                Assert.AreEqual("0.0.0.0", utp.ConnectionData.ServerListenAddress);
+                Assert.AreEqual(7777, utp.ConnectionData.Port);
+                Assert.IsFalse(nm.NetworkConfig.ConnectionApproval);
+                Assert.IsNull(nm.ConnectionApprovalCallback);
+                lanMgr.DisconnectSession();
+                yield return null;
+
+                // 4. Verify malformed IP is caught immediately with clear UI feedback
+                bool prevIgnore = LogAssert.ignoreFailingMessages;
+                LogAssert.ignoreFailingMessages = true;
+                try
+                {
+                    Assert.IsFalse(lanMgr.JoinLanClient("10.9.999.5"));
+                    StringAssert.Contains("Invalid IPv4", lanMgr.LastConnectionError);
+                    StringAssert.Contains("Invalid IPv4", lanMgr.StatusMessage);
+
+                    // 5. Verify unreachable/closed endpoint reports explicit failure reason (refused/timeout/transport)
+                    Assert.IsTrue(lanMgr.JoinLanClient("127.0.0.1"));
+                    float deadline = Time.unscaledTime + 11f;
+                    while (lanMgr.Status == NetworkLanSessionManager.SessionStatus.Connecting && Time.unscaledTime < deadline)
+                        yield return null;
+
+                    Assert.AreEqual(NetworkLanSessionManager.SessionStatus.Disconnected, lanMgr.Status);
+                    Assert.IsFalse(string.IsNullOrEmpty(lanMgr.LastConnectionError), "Expected explicit failure diagnosis.");
+                    Debug.Log($"[LanDiagTest] Detected={detected}, FailureFeedback='{lanMgr.LastConnectionError}'");
+                }
+                finally
+                {
+                    LogAssert.ignoreFailingMessages = prevIgnore;
+                }
             }
             finally
             {
